@@ -57,19 +57,19 @@ export abstract class PhysicsObject {
     if (this.isStatic || this.isFixed) return;
     
     // 更新速度
-    this.velocity.add(this.acceleration);
+    this.velocity.add(this.acceleration.copy().mult(deltaTime));
     
     // 应用阻尼
-    this.velocity.mult(0.99);
+    this.velocity.mult(Math.pow(0.99, deltaTime / 0.016)); // 基于时间步长的阻尼
     
     // 更新位置
-    this.position.add(this.velocity);
+    this.position.add(this.velocity.copy().mult(deltaTime));
     
     // 重置加速度
     this.acceleration.mult(0);
     
     // 更新旋转
-    this.rotation += this.angularVelocity;
+    this.rotation += this.angularVelocity * deltaTime;
   }
   
   public abstract render(ctx: CanvasRenderingContext2D): void;
@@ -101,6 +101,7 @@ export abstract class PhysicsObject {
     const inverseMass1 = this.mass === 0 ? 0 : 1 / this.mass;
     const inverseMass2 = other.mass === 0 ? 0 : 1 / other.mass;
     
+    // 确保动量守恒的冲量计算
     const impulseScalar = -(1 + restitution) * velocityAlongNormal / 
                         (inverseMass1 + inverseMass2);
     
@@ -120,11 +121,16 @@ export abstract class PhysicsObject {
     if (tangent.mag() > 0) {
       tangent.normalize();
       
-      const frictionImpulseScalar = -velocityAlongNormal * 
-                                  (Math.min(this.friction, other.friction)) / 
+      // 计算摩擦冲量标量
+      const frictionCoefficient = Math.min(this.friction, other.friction);
+      const frictionImpulseScalar = -relativeVelocity.dot(tangent) * frictionCoefficient / 
                                   (inverseMass1 + inverseMass2);
       
-      const frictionImpulse = tangent.copy().mult(frictionImpulseScalar);
+      // 限制摩擦力不超过法向冲量的大小
+      const maxFrictionImpulse = frictionCoefficient * Math.abs(impulseScalar);
+      const actualFrictionImpulseScalar = Math.max(Math.min(frictionImpulseScalar, maxFrictionImpulse), -maxFrictionImpulse);
+      
+      const frictionImpulse = tangent.copy().mult(actualFrictionImpulseScalar);
       
       if (!this.isStatic && !this.isFixed) {
         this.velocity.sub(frictionImpulse.copy().mult(inverseMass1));
@@ -139,9 +145,13 @@ export abstract class PhysicsObject {
   public checkBoundaryCollision(width: number, height: number): void {
     if (this.isStatic || this.isFixed) return;
     
+    const box = this.getBoundingBox();
+    const halfWidth = box.width / 2;
+    const halfHeight = box.height / 2;
+    
     // 底部边界
-    if (this.position.y + this.getBoundingBox().height / 2 > height) {
-      this.position.y = height - this.getBoundingBox().height / 2;
+    if (this.position.y + halfHeight > height) {
+      this.position.y = height - halfHeight;
       this.velocity.y *= -this.restitution;
       
       // 应用摩擦力
@@ -149,14 +159,14 @@ export abstract class PhysicsObject {
     }
     
     // 顶部边界
-    if (this.position.y - this.getBoundingBox().height / 2 < 0) {
-      this.position.y = this.getBoundingBox().height / 2;
+    if (this.position.y - halfHeight < 0) {
+      this.position.y = halfHeight;
       this.velocity.y *= -this.restitution;
     }
     
     // 右侧边界
-    if (this.position.x + this.getBoundingBox().width / 2 > width) {
-      this.position.x = width - this.getBoundingBox().width / 2;
+    if (this.position.x + halfWidth > width) {
+      this.position.x = width - halfWidth;
       this.velocity.x *= -this.restitution;
       
       // 应用摩擦力
@@ -164,8 +174,8 @@ export abstract class PhysicsObject {
     }
     
     // 左侧边界
-    if (this.position.x - this.getBoundingBox().width / 2 < 0) {
-      this.position.x = this.getBoundingBox().width / 2;
+    if (this.position.x - halfWidth < 0) {
+      this.position.x = halfWidth;
       this.velocity.x *= -this.restitution;
     }
   }
