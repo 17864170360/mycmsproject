@@ -70,6 +70,9 @@ module.exports = {
   },
   configureWebpack: {
     name: name,
+    entry: {
+      app: './src/main.js'
+    },
     resolve: {
       alias: {
         '@': resolve('src')
