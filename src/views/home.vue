@@ -1,7 +1,7 @@
 <template>
   <div class="fluid-simulation-container">
     <div class="canvas-wrapper">
-      <canvas ref="fluidCanvas" id="fluidCanvas"></canvas>
+      <canvas ref="fluidCanvas" id="fluidCanvas" width="1200" height="800"></canvas>
     </div>
     <div class="control-panel">
       <h3>流体物理模拟控制面板</h3>
@@ -18,12 +18,12 @@
       
       <div class="control-group">
         <label>障碍物弹性: {{ obstacleRestitution.toFixed(2) }}</label>
-        <input type="range" v-model="obstacleRestitution" min="0" max="1" step="0.05">
+        <input type="range" v-model.number="obstacleRestitution" min="0" max="1" step="0.05">
       </div>
       
       <div class="control-group">
         <label>重力加速度: {{ gravity.y.toFixed(2) }}</label>
-        <input type="range" v-model="gravity.y" min="-1" max="1" step="0.05">
+        <input type="range" v-model.number="gravity.y" min="-1" max="1" step="0.05">
       </div>
       
       <div class="control-group">
@@ -80,8 +80,8 @@ export default {
       // 配置参数
       particleCount: 150,
       particleViscosity: 0.5,
-      obstacleRestitution: 0.3,
-      gravity: { x: 0, y: 0.5 },
+      obstacleRestitution: 0.8,
+      gravity: { x: 0, y: 1.0 },
       particleDensity: 10,
       
       // 状态开关
@@ -100,8 +100,27 @@ export default {
       canvasWidth: 1200,
       canvasHeight: 800
     };
-  },
-  mounted() {
+    },
+    watch: {
+      gravity(newValue) {
+        if (this.engine) {
+          this.engine.world.gravity.x = newValue.x;
+          if (this.isGravityEnabled) {
+            this.engine.world.gravity.y = newValue.y;
+          }
+        }
+      },
+      isGravityEnabled(newValue) {
+        if (this.engine) {
+          if (newValue) {
+            this.engine.world.gravity.y = this.gravity.y;
+          } else {
+            this.engine.world.gravity.y = 0;
+          }
+        }
+      }
+    },
+    mounted() {
     this.initSimulation();
     this.setupEventListeners();
   },
@@ -135,7 +154,7 @@ export default {
       this.mouseConstraint = Matter.MouseConstraint.create(this.engine, {
         mouse: this.mouse,
         constraint: {
-          stiffness: 0.2,
+          stiffness: 1.0,
           render: { visible: false }
         }
       });
@@ -198,11 +217,11 @@ export default {
       for (let i = 0; i < this.particleCount; i++) {
         const particle = Matter.Bodies.circle(
           Math.random() * (this.canvasWidth - 200) + 100,
-          Math.random() * (this.canvasHeight - 300) + 100,
+          Math.random() * 200 + 50,
           Math.random() * 5 + 3,
           {
-            mass: Math.random() * 0.5 + 0.3,
-            restitution: 0.1,
+            mass: Math.random() * 0.5 + 0.8,
+            restitution: 0.8,
             friction: 0.01,
             frictionAir: this.particleViscosity,
             density: this.particleDensity / 1000,
@@ -221,29 +240,35 @@ export default {
     
     addObstacle() {
       let obstacle;
-      const x = Math.random() * (this.canvasWidth - 200) + 100;
-      const y = Math.random() * (this.canvasHeight - 200) + 100;
+      const x = Math.random() * (this.canvasWidth - 400) + 200;
+      const y = Math.random() * (this.canvasHeight - 400) + 200;
       
       if (this.obstacleType === 'rectangle') {
         obstacle = Matter.Bodies.rectangle(x, y, 80, 80, {
+          isStatic: false,
+          mass: 10,
           restitution: this.obstacleRestitution,
           friction: 0.5,
           frictionAir: 0,
           render: {
             fillStyle: '#e94560',
             strokeStyle: '#ffffff',
-            lineWidth: 2
+            lineWidth: 2,
+            zIndex: 10
           }
         });
       } else {
         obstacle = Matter.Bodies.circle(x, y, 40, {
+          isStatic: false,
+          mass: 10,
           restitution: this.obstacleRestitution,
           friction: 0.5,
           frictionAir: 0,
           render: {
             fillStyle: '#e94560',
             strokeStyle: '#ffffff',
-            lineWidth: 2
+            lineWidth: 2,
+            zIndex: 10
           }
         });
       }
@@ -323,33 +348,13 @@ export default {
     },
     
     applyCollisionAvoidance() {
-      // 挤压避让：避免粒子重叠
-      for (let i = 0; i < this.particles.length; i++) {
-        for (let j = i + 1; j < this.particles.length; j++) {
-          const p1 = this.particles[i];
-          const p2 = this.particles[j];
-          
-          const distance = Matter.Vector.magnitude(Matter.Vector.sub(p2.position, p1.position));
-          const minDistance = p1.circleRadius + p2.circleRadius;
-          
-          if (distance < minDistance && distance > 0) {
-            const overlap = minDistance - distance;
-            const correction = Matter.Vector.mult(
-              Matter.Vector.normalise(Matter.Vector.sub(p2.position, p1.position)),
-              overlap / 2
-            );
-            
-            Matter.Body.setPosition(p1, Matter.Vector.sub(p1.position, correction));
-            Matter.Body.setPosition(p2, Matter.Vector.add(p2.position, correction));
-          }
-        }
-      }
+      // 使用Matter.js内置的碰撞检测系统，移除自定义碰撞处理
     },
     
     applyBuoyancy() {
       // 简单的浮力模拟
       const liquidLevel = this.canvasHeight - 50;
-      const buoyancyForce = 0.05;
+      const buoyancyForce = 0.5;
       
       this.particles.forEach(particle => {
         if (particle.position.y > liquidLevel) {
@@ -360,7 +365,7 @@ export default {
     
     checkLiquidCollision() {
       // 检查粒子是否撞击地面（液面）
-      const liquidLevel = this.canvasHeight - 30;
+      const liquidLevel = this.canvasHeight - 40;
       
       this.particles.forEach(particle => {
         if (particle.position.y > liquidLevel && particle.velocity.y > 0) {
@@ -403,13 +408,14 @@ export default {
     },
     
     getParticleColor(speed) {
-      // 根据速度动态改变粒子颜色
-      const maxSpeed = 5;
+      // 根据速度动态改变粒子颜色，速度越快颜色越亮
+      const maxSpeed = 10;
       const normalizedSpeed = Math.min(speed / maxSpeed, 1);
       
-      const r = Math.floor(255 * normalizedSpeed);
-      const g = Math.floor(100 + 155 * (1 - normalizedSpeed));
-      const b = Math.floor(200 + 55 * (1 - normalizedSpeed));
+      // 速度快时呈现亮青色，速度慢时呈现深蓝色
+      const r = Math.floor(0 + 255 * normalizedSpeed);
+      const g = Math.floor(100 + 155 * normalizedSpeed);
+      const b = Math.floor(200 + 55 * normalizedSpeed);
       
       return `rgb(${r}, ${g}, ${b})`;
     },
