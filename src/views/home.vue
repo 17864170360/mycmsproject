@@ -1,673 +1,631 @@
 <template>
-  <div class="fluid-simulation-container">
-    <div class="canvas-wrapper">
-      <canvas ref="fluidCanvas" id="fluidCanvas" width="1200" height="800"></canvas>
-    </div>
-    <div class="control-panel">
-      <h3>流体物理模拟控制面板</h3>
-      
-      <div class="control-group">
-        <label>粒子数量: {{ particleCount }}</label>
-        <input type="range" v-model="particleCount" min="100" max="200" step="10" @change="resetSimulation">
-      </div>
-      
-      <div class="control-group">
-        <label>粒子粘性: {{ particleViscosity.toFixed(2) }}</label>
-        <input type="range" v-model="particleViscosity" min="0.1" max="1" step="0.05">
-      </div>
-      
-      <div class="control-group">
-        <label>障碍物弹性: {{ obstacleRestitution.toFixed(2) }}</label>
-        <input type="range" v-model.number="obstacleRestitution" min="0" max="1" step="0.05">
-      </div>
-      
-      <div class="control-group">
-        <label>重力加速度: {{ gravity.y.toFixed(2) }}</label>
-        <input type="range" v-model.number="gravity.y" min="-1" max="1" step="0.05">
-      </div>
-      
-      <div class="control-group">
-        <label>粒子密度: {{ particleDensity }}</label>
-        <input type="range" v-model="particleDensity" min="5" max="20" step="1">
-      </div>
-      
-      <div class="control-group">
-        <label>
-          <input type="checkbox" v-model="isGravityEnabled"> 启用重力
-        </label>
-      </div>
-      
-      <div class="control-group">
-        <label>
-          <input type="checkbox" v-model="isBuoyancyEnabled"> 启用浮力
-        </label>
-      </div>
-      
-      <div class="control-group">
-        <label>障碍物类型:</label>
-        <button @click="setObstacleType('rectangle')" :class="{ active: obstacleType === 'rectangle' }">矩形</button>
-        <button @click="setObstacleType('circle')" :class="{ active: obstacleType === 'circle' }">圆形</button>
-      </div>
-      
-      <div class="control-group">
-        <button @click="addObstacle" class="btn-primary">添加障碍物</button>
-        <button @click="removeObstacle" class="btn-secondary">删除选中障碍物</button>
-        <button @click="clearObstacles" class="btn-danger">清除所有障碍物</button>
-      </div>
-      
-      <div class="control-group">
-        <button @click="resetSimulation" class="btn-primary">重置模拟</button>
-      </div>
+  <div class="home-container">
+    <div id="three-container"></div>
+    <div id="gui-container"></div>
+    <canvas id="chart-container"></canvas>
+    <div id="tooltip" v-if="tooltipVisible" :style="tooltipStyle">
+      <p>质量: {{ tooltipData.mass.toFixed(1) }}</p>
+      <p>半径: {{ tooltipData.radius.toFixed(1) }}</p>
+      <p>反弹系数: {{ tooltipData.restitution.toFixed(2) }}</p>
+      <p>速度: {{ tooltipData.velocity.toFixed(2) }}</p>
+      <p>旋转速度: {{ tooltipData.angularVelocity.toFixed(2) }}</p>
+      <p>磁荷: {{ tooltipData.charge.toFixed(2) }}</p>
     </div>
   </div>
 </template>
 
 <script>
-import Matter from 'matter-js';
+import * as THREE from 'three';
+import { GUI } from 'lil-gui';
+import Chart from 'chart.js';
+import { Vector3, Matrix4, Quaternion } from 'three';
 
 export default {
-  name: 'FluidSimulation',
+  name: 'Home',
   data() {
     return {
-      // 物理引擎相关
-      engine: null,
-      render: null,
-      world: null,
-      particles: [],
-      obstacles: [],
-      selectedObstacle: null,
-      
-      // 配置参数
-      particleCount: 150,
-      particleViscosity: 0.5,
-      obstacleRestitution: 0.8,
-      gravity: { x: 0, y: 1.0 },
-      particleDensity: 10,
-      
-      // 状态开关
-      isGravityEnabled: true,
-      isBuoyancyEnabled: false,
-      
-      // 障碍物类型
-      obstacleType: 'rectangle',
-      
-      // 鼠标交互
-      mouse: null,
-      mouseConstraint: null,
-      isDrawingParticles: false,
-      
-      // 画布尺寸
-      canvasWidth: 1200,
-      canvasHeight: 800
-    };
-    },
-    watch: {
-      gravity(newValue) {
-        if (this.engine) {
-          this.engine.world.gravity.x = newValue.x;
-          if (this.isGravityEnabled) {
-            this.engine.world.gravity.y = newValue.y;
-          }
-        }
+      scene: null,
+      camera: null,
+      renderer: null,
+      spheres: [],
+      gui: null,
+      chart: null,
+      tooltipVisible: false,
+      tooltipData: {},
+      tooltipStyle: {},
+      clock: new THREE.Clock(),
+      mouse: new THREE.Vector2(),
+      raycaster: new THREE.Raycaster(),
+      draggedSphere: null,
+      isDragging: false,
+      dragPlane: new THREE.Plane(),
+      dragPoint: new THREE.Vector3(),
+      environmentParams: {
+        gravityX: 0,
+        gravityY: -9.8,
+        gravityZ: 0,
+        viscosity: 0.01,
+        magneticFieldX: 0,
+        magneticFieldY: 0,
+        magneticFieldZ: 0,
+        boundaryRestitution: 0.8,
+        collisionType: 'elastic'
       },
-      isGravityEnabled(newValue) {
-        if (this.engine) {
-          if (newValue) {
-            this.engine.world.gravity.y = this.gravity.y;
-          } else {
-            this.engine.world.gravity.y = 0;
-          }
-        }
+      stats: {
+        totalMomentum: 0,
+        totalKineticEnergy: 0,
+        frameCount: 0
       }
-    },
-    mounted() {
-    this.initSimulation();
+    };
+  },
+  mounted() {
+    this.initScene();
+    this.initSpheres();
+    this.initGUI();
+    this.initChart();
     this.setupEventListeners();
+    this.animate();
   },
   beforeDestroy() {
-    this.cleanupSimulation();
+    this.cleanup();
   },
   methods: {
-    initSimulation() {
-      // 创建引擎
-      this.engine = Matter.Engine.create();
-      this.world = this.engine.world;
-      
-      // 设置重力
-      this.world.gravity.x = this.gravity.x;
-      this.world.gravity.y = this.isGravityEnabled ? this.gravity.y : 0;
-      
-      // 创建渲染器
-      this.render = Matter.Render.create({
-        canvas: this.$refs.fluidCanvas,
-        engine: this.engine,
-        options: {
-          width: this.canvasWidth,
-          height: this.canvasHeight,
-          wireframes: false,
-          background: '#1a1a2e'
-        }
-      });
-      
-      // 创建鼠标约束
-      this.mouse = Matter.Mouse.create(this.$refs.fluidCanvas);
-      this.mouseConstraint = Matter.MouseConstraint.create(this.engine, {
-        mouse: this.mouse,
-        constraint: {
-          stiffness: 1.0,
-          render: { visible: false }
-        }
-      });
-      Matter.World.add(this.world, this.mouseConstraint);
-      
-      // 创建边界
-      this.createBoundaries();
-      
-      // 创建粒子
-      this.createParticles();
-      
-      // 运行引擎
-      Matter.Engine.run(this.engine);
-      Matter.Render.run(this.render);
-      
-      // 自定义更新循环
-      Matter.Events.on(this.engine, 'afterUpdate', this.updateSimulation);
+    initScene() {
+      // 场景
+      this.scene = new THREE.Scene();
+      this.scene.background = new THREE.Color(0x1a1a2e);
+      this.scene.fog = new THREE.Fog(0x1a1a2e, 10, 100);
+
+      // 相机
+      this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+      this.camera.position.set(0, 5, 15);
+      this.camera.lookAt(0, 0, 0);
+
+      // 渲染器
+      this.renderer = new THREE.WebGLRenderer({ antialias: true });
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1;
+      document.getElementById('three-container').appendChild(this.renderer.domElement);
+
+      // 光照
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+      this.scene.add(ambientLight);
+
+      const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+      directionalLight.position.set(5, 10, 5);
+      directionalLight.castShadow = true;
+      directionalLight.shadow.mapSize.width = 2048;
+      directionalLight.shadow.mapSize.height = 2048;
+      directionalLight.shadow.camera.near = 0.5;
+      directionalLight.shadow.camera.far = 50;
+      directionalLight.shadow.camera.left = -15;
+      directionalLight.shadow.camera.right = 15;
+      directionalLight.shadow.camera.top = 15;
+      directionalLight.shadow.camera.bottom = -15;
+      this.scene.add(directionalLight);
+
+      const pointLight = new THREE.PointLight(0x4a90e2, 0.5, 50);
+      pointLight.position.set(-5, 5, -5);
+      pointLight.castShadow = true;
+      this.scene.add(pointLight);
+
+      // 地面
+      const groundGeometry = new THREE.PlaneGeometry(50, 50);
+      const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x2a2a3e, roughness: 0.8, metalness: 0.2 });
+      const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+      ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
+      this.scene.add(ground);
+
+      // 边界
+      const boundaryGeometry = new THREE.BoxGeometry(30, 30, 30, 1, 1, 1);
+      const boundaryMaterial = new THREE.MeshBasicMaterial({ color: 0x3a3a4e, wireframe: true });
+      const boundary = new THREE.Mesh(boundaryGeometry, boundaryMaterial);
+      this.scene.add(boundary);
+
+      // 射线投射器
+      this.raycaster = new THREE.Raycaster();
     },
-    
-    createBoundaries() {
-      // 创建地面（液面）
-      const ground = Matter.Bodies.rectangle(this.canvasWidth / 2, this.canvasHeight - 20, this.canvasWidth, 40, {
-        isStatic: true,
-        restitution: 0.3,
-        friction: 0.5,
-        render: { fillStyle: '#16213e' }
-      });
-      Matter.World.add(this.world, ground);
-      
-      // 创建左右墙壁
-      const leftWall = Matter.Bodies.rectangle(20, this.canvasHeight / 2, 40, this.canvasHeight, {
-        isStatic: true,
-        restitution: 0.3,
-        friction: 0.5,
-        render: { fillStyle: '#0f3460' }
-      });
-      Matter.World.add(this.world, leftWall);
-      
-      const rightWall = Matter.Bodies.rectangle(this.canvasWidth - 20, this.canvasHeight / 2, 40, this.canvasHeight, {
-        isStatic: true,
-        restitution: 0.3,
-        friction: 0.5,
-        render: { fillStyle: '#0f3460' }
-      });
-      Matter.World.add(this.world, rightWall);
-      
-      // 创建天花板
-      const ceiling = Matter.Bodies.rectangle(this.canvasWidth / 2, 20, this.canvasWidth, 40, {
-        isStatic: true,
-        restitution: 0.3,
-        friction: 0.5,
-        render: { fillStyle: '#0f3460' }
-      });
-      Matter.World.add(this.world, ceiling);
-    },
-    
-    createParticles() {
-      this.particles = [];
-      
-      for (let i = 0; i < this.particleCount; i++) {
-        const particle = Matter.Bodies.circle(
-          Math.random() * (this.canvasWidth - 200) + 100,
-          Math.random() * 200 + 50,
-          Math.random() * 5 + 3,
-          {
-            mass: Math.random() * 0.5 + 0.8,
-            restitution: 0.8,
-            friction: 0.01,
-            frictionAir: this.particleViscosity,
-            density: this.particleDensity / 1000,
-            render: {
-              fillStyle: this.getParticleColor(0),
-              strokeStyle: '#ffffff',
-              lineWidth: 1
+    initSpheres() {
+      const colors = [0xff5733, 0x33ff57, 0x3357ff, 0xff33a1, 0xffc300, 0x9b59b6, 0x1abc9c, 0xe74c3c];
+      const count = 20;
+      const boundary = 12;
+
+      for (let i = 0; i < count; i++) {
+        const radius = 0.5 + Math.random() * 1.5;
+        const mass = Math.pow(radius, 3) * 4 / 3 * Math.PI * 10;
+        const restitution = 0.5 + Math.random() * 0.5;
+        const charge = (Math.random() - 0.5) * 2;
+        const color = colors[Math.floor(Math.random() * colors.length)];
+
+        let x = 0;
+        let y = radius;
+        let z = 0;
+        let validPosition = false;
+        let attempts = 0;
+
+        while (!validPosition && attempts < 100) {
+          x = (Math.random() - 0.5) * boundary * 2;
+          y = radius + Math.random() * (boundary - radius * 2);
+          z = (Math.random() - 0.5) * boundary * 2;
+
+          validPosition = true;
+          for (let j = 0; j < this.spheres.length; j++) {
+            const other = this.spheres[j];
+            const dx = x - other.mesh.position.x;
+            const dy = y - other.mesh.position.y;
+            const dz = z - other.mesh.position.z;
+            const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (distance < radius + other.radius) {
+              validPosition = false;
+              break;
             }
           }
-        );
-        
-        this.particles.push(particle);
-        Matter.World.add(this.world, particle);
-      }
-    },
-    
-    addObstacle() {
-      let obstacle;
-      const x = Math.random() * (this.canvasWidth - 400) + 200;
-      const y = Math.random() * (this.canvasHeight - 400) + 200;
-      
-      if (this.obstacleType === 'rectangle') {
-        obstacle = Matter.Bodies.rectangle(x, y, 80, 80, {
-          isStatic: false,
-          mass: 10,
-          restitution: this.obstacleRestitution,
-          friction: 0.5,
-          frictionAir: 0,
-          render: {
-            fillStyle: '#e94560',
-            strokeStyle: '#ffffff',
-            lineWidth: 2,
-            zIndex: 10
-          }
-        });
-      } else {
-        obstacle = Matter.Bodies.circle(x, y, 40, {
-          isStatic: false,
-          mass: 10,
-          restitution: this.obstacleRestitution,
-          friction: 0.5,
-          frictionAir: 0,
-          render: {
-            fillStyle: '#e94560',
-            strokeStyle: '#ffffff',
-            lineWidth: 2,
-            zIndex: 10
-          }
-        });
-      }
-      
-      this.obstacles.push(obstacle);
-      Matter.World.add(this.world, obstacle);
-    },
-    
-    removeObstacle() {
-      if (this.obstacles.length > 0) {
-        const obstacle = this.obstacles.pop();
-        Matter.World.remove(this.world, obstacle);
-      }
-    },
-    
-    clearObstacles() {
-      this.obstacles.forEach(obstacle => {
-        Matter.World.remove(this.world, obstacle);
-      });
-      this.obstacles = [];
-    },
-    
-    setObstacleType(type) {
-      this.obstacleType = type;
-    },
-    
-    resetSimulation() {
-      // 清除所有粒子
-      this.particles.forEach(particle => {
-        Matter.World.remove(this.world, particle);
-      });
-      
-      // 重新创建粒子
-      this.createParticles();
-    },
-    
-    updateSimulation() {
-      // 应用粘性聚合和挤压避让
-      this.applyViscosity();
-      this.applyCollisionAvoidance();
-      
-      // 更新粒子颜色
-      this.particles.forEach(particle => {
-        const speed = Math.sqrt(particle.velocity.x * particle.velocity.x + particle.velocity.y * particle.velocity.y);
-        particle.render.fillStyle = this.getParticleColor(speed);
-      });
-      
-      // 应用浮力
-      if (this.isBuoyancyEnabled) {
-        this.applyBuoyancy();
-      }
-      
-      // 检查粒子是否撞击地面（液面）
-      this.checkLiquidCollision();
-    },
-    
-    applyViscosity() {
-      // 简单的粘性模拟：相邻粒子相互牵引
-      for (let i = 0; i < this.particles.length; i++) {
-        for (let j = i + 1; j < this.particles.length; j++) {
-          const p1 = this.particles[i];
-          const p2 = this.particles[j];
-          
-          const distance = Matter.Vector.magnitude(Matter.Vector.sub(p2.position, p1.position));
-          
-          if (distance < 20) {
-            const force = Matter.Vector.mult(
-              Matter.Vector.normalise(Matter.Vector.sub(p2.position, p1.position)),
-              (20 - distance) * 0.001
-            );
-            
-            Matter.Body.applyForce(p1, p1.position, force);
-            Matter.Body.applyForce(p2, p2.position, Matter.Vector.neg(force));
-          }
+          attempts++;
         }
+
+        const geometry = new THREE.SphereGeometry(radius, 32, 32);
+        const material = new THREE.MeshStandardMaterial({ 
+          color: color, 
+          roughness: 0.3, 
+          metalness: 0.7,
+          emissive: color, 
+          emissiveIntensity: 0.1
+        });
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+
+        const sphere = {
+          mesh: mesh,
+          radius: radius,
+          mass: mass,
+          velocity: new THREE.Vector3((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2),
+          angularVelocity: new THREE.Vector3((Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5),
+          restitution: restitution,
+          charge: charge,
+          quaternion: new THREE.Quaternion(),
+          locked: false
+        };
+
+        this.spheres.push(sphere);
+        this.scene.add(mesh);
       }
     },
-    
-    applyCollisionAvoidance() {
-      // 使用Matter.js内置的碰撞检测系统，移除自定义碰撞处理
+    initGUI() {
+      this.gui = new GUI({ container: 'gui-container' });
+      this.gui.title('物理参数控制');
+
+      const environmentFolder = this.gui.addFolder('环境参数');
+      environmentFolder.add(this.environmentParams, 'gravityX', -20, 20).name('重力 X');
+      environmentFolder.add(this.environmentParams, 'gravityY', -20, 20).name('重力 Y');
+      environmentFolder.add(this.environmentParams, 'gravityZ', -20, 20).name('重力 Z');
+      environmentFolder.add(this.environmentParams, 'viscosity', 0, 0.1).name('粘性系数');
+      environmentFolder.add(this.environmentParams, 'magneticFieldX', -10, 10).name('磁场 X');
+      environmentFolder.add(this.environmentParams, 'magneticFieldY', -10, 10).name('磁场 Y');
+      environmentFolder.add(this.environmentParams, 'magneticFieldZ', -10, 10).name('磁场 Z');
+      environmentFolder.add(this.environmentParams, 'boundaryRestitution', 0, 1).name('边界反弹');
+      environmentFolder.add(this.environmentParams, 'collisionType', ['elastic', 'inelastic', 'perfectlyInelastic', 'plastic']).name('碰撞类型');
+      environmentFolder.open();
+
+      const controlsFolder = this.gui.addFolder('控制');
+      controlsFolder.add(this, 'generateRandomSpheres').name('随机生成球体');
+      controlsFolder.add(this, 'clearSpheres').name('清空球体');
+      controlsFolder.add(this, 'toggleSlowMotion').name('慢动作');
+      controlsFolder.open();
     },
-    
-    applyBuoyancy() {
-      // 简单的浮力模拟
-      const liquidLevel = this.canvasHeight - 50;
-      const buoyancyForce = 0.5;
-      
-      this.particles.forEach(particle => {
-        if (particle.position.y > liquidLevel) {
-          Matter.Body.applyForce(particle, particle.position, { x: 0, y: -buoyancyForce });
+    initChart() {
+      const ctx = document.getElementById('chart-container').getContext('2d');
+      this.chart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: [],
+          datasets: [
+            {
+              label: '总动量',
+              data: [],
+              borderColor: 'rgba(54, 162, 235, 1)',
+              backgroundColor: 'rgba(54, 162, 235, 0.2)',
+              fill: true,
+              tension: 0.1
+            },
+            {
+              label: '总动能',
+              data: [],
+              borderColor: 'rgba(255, 99, 132, 1)',
+              backgroundColor: 'rgba(255, 99, 132, 0.2)',
+              fill: true,
+              tension: 0.1
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            yAxes: [{
+              beginAtZero: true
+            }],
+            xAxes: [{
+              display: false
+            }]
+          },
+          animation: {
+            duration: 0
+          }
         }
       });
     },
-    
-    checkLiquidCollision() {
-      // 检查粒子是否撞击地面（液面）
-      const liquidLevel = this.canvasHeight - 40;
-      
-      this.particles.forEach(particle => {
-        if (particle.position.y > liquidLevel && particle.velocity.y > 0) {
-          // 产生溅起效果
-          this.createSplashParticles(particle.position.x, particle.position.y);
-        }
-      });
-    },
-    
-    createSplashParticles(x, y) {
-      // 创建临时溅起粒子
-      const splashCount = Math.floor(Math.random() * 3) + 2;
-      
-      for (let i = 0; i < splashCount; i++) {
-        const splashParticle = Matter.Bodies.circle(x, y, Math.random() * 2 + 1, {
-          mass: 0.1,
-          restitution: 0.5,
-          friction: 0.1,
-          frictionAir: 0.5,
-          render: {
-            fillStyle: '#00d4ff',
-            strokeStyle: '#ffffff',
-            lineWidth: 1
-          }
-        });
-        
-        // 赋予随机向上的速度
-        Matter.Body.setVelocity(splashParticle, {
-          x: (Math.random() - 0.5) * 5,
-          y: -Math.random() * 3 - 1
-        });
-        
-        Matter.World.add(this.world, splashParticle);
-        
-        // 一段时间后移除溅起粒子
-        setTimeout(() => {
-          Matter.World.remove(this.world, splashParticle);
-        }, 1000);
-      }
-    },
-    
-    getParticleColor(speed) {
-      // 根据速度动态改变粒子颜色，速度越快颜色越亮
-      const maxSpeed = 10;
-      const normalizedSpeed = Math.min(speed / maxSpeed, 1);
-      
-      // 速度快时呈现亮青色，速度慢时呈现深蓝色
-      const r = Math.floor(0 + 255 * normalizedSpeed);
-      const g = Math.floor(100 + 155 * normalizedSpeed);
-      const b = Math.floor(200 + 55 * normalizedSpeed);
-      
-      return `rgb(${r}, ${g}, ${b})`;
-    },
-    
     setupEventListeners() {
-      // 鼠标绘制粒子流
-      const canvas = this.$refs.fluidCanvas;
-      
-      canvas.addEventListener('mousedown', (e) => {
-        if (e.button === 0) { // 左键
-          this.isDrawingParticles = true;
-          this.drawParticlesLoop(e);
+      window.addEventListener('resize', this.onWindowResize);
+      this.renderer.domElement.addEventListener('mousemove', this.onMouseMove);
+      this.renderer.domElement.addEventListener('mousedown', this.onMouseDown);
+      this.renderer.domElement.addEventListener('mouseup', this.onMouseUp);
+      this.renderer.domElement.addEventListener('wheel', this.onWheel);
+    },
+    onWindowResize() {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    },
+    onMouseMove(event) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      this.mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      this.mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+      this.updateTooltip(event);
+
+      if (this.isDragging && this.draggedSphere) {
+        this.raycaster.setFromCamera(this.mouse, this.camera);
+        this.raycaster.ray.intersectPlane(this.dragPlane, this.dragPoint);
+        this.draggedSphere.mesh.position.copy(this.dragPoint);
+        this.draggedSphere.velocity.set(0, 0, 0);
+      }
+    },
+    onMouseDown(event) {
+      this.raycaster.setFromCamera(this.mouse, this.camera);
+      const intersects = this.raycaster.intersectObjects(this.scene.children.filter(child => child.type === 'Mesh' && child.geometry.type === 'SphereGeometry'));
+
+      if (intersects.length > 0) {
+        const clickedMesh = intersects[0].object;
+        const sphere = this.spheres.find(s => s.mesh === clickedMesh);
+        if (sphere) {
+          this.isDragging = true;
+          this.draggedSphere = sphere;
+          this.dragPlane.setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()), sphere.mesh.position);
         }
-      });
-      
-      canvas.addEventListener('mouseup', () => {
-        this.isDrawingParticles = false;
-      });
-      
-      canvas.addEventListener('mousemove', (e) => {
-        if (this.isDrawingParticles) {
-          this.drawParticlesLoop(e);
+      }
+    },
+    onMouseUp(event) {
+      this.isDragging = false;
+      this.draggedSphere = null;
+    },
+    onWheel(event) {
+      const zoomSpeed = 0.1;
+      const direction = event.deltaY > 0 ? 1 : -1;
+      this.camera.position.add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(direction * zoomSpeed));
+      this.camera.lookAt(0, 0, 0);
+    },
+    updateTooltip(event) {
+      this.raycaster.setFromCamera(this.mouse, this.camera);
+      const intersects = this.raycaster.intersectObjects(this.scene.children.filter(child => child.type === 'Mesh' && child.geometry.type === 'SphereGeometry'));
+
+      if (intersects.length > 0) {
+        const clickedMesh = intersects[0].object;
+        const sphere = this.spheres.find(s => s.mesh === clickedMesh);
+        if (sphere) {
+          this.tooltipVisible = true;
+          this.tooltipData = {
+            mass: sphere.mass,
+            radius: sphere.radius,
+            restitution: sphere.restitution,
+            velocity: sphere.velocity.length(),
+            angularVelocity: sphere.angularVelocity.length(),
+            charge: sphere.charge
+          };
+          this.tooltipStyle = {
+            left: event.clientX + 10 + 'px',
+            top: event.clientY + 10 + 'px',
+            position: 'absolute',
+            backgroundColor: 'rgba(0, 0, 0, 0.8)',
+            color: 'white',
+            padding: '10px',
+            borderRadius: '5px',
+            fontSize: '14px',
+            zIndex: 1000,
+            pointerEvents: 'none'
+          };
         }
-      });
-      
-      // 滚轮调节粒子密度
-      canvas.addEventListener('wheel', (e) => {
-        e.preventDefault();
-        if (e.deltaY > 0) {
-          this.particleDensity = Math.max(5, this.particleDensity - 1);
-        } else {
-          this.particleDensity = Math.min(20, this.particleDensity + 1);
-        }
-        // 更新现有粒子的密度
-        this.particles.forEach(particle => {
-          Matter.Body.setDensity(particle, this.particleDensity / 1000);
-        });
-      });
-      
-      // 点击选择障碍物
-      canvas.addEventListener('click', (e) => {
-        const mousePosition = this.mouse.position;
-        this.selectedObstacle = null;
-        
-        // 检查是否点击到障碍物
-        for (let i = this.obstacles.length - 1; i >= 0; i--) {
-          const obstacle = this.obstacles[i];
-          if (Matter.Bounds.contains(obstacle.bounds, mousePosition)) {
-            this.selectedObstacle = obstacle;
-            break;
+      } else {
+        this.tooltipVisible = false;
+      }
+    },
+    updatePhysics(deltaTime) {
+      const dt = Math.min(deltaTime, 0.016);
+
+      // 更新球体状态
+      for (let i = 0; i < this.spheres.length; i++) {
+        const sphere = this.spheres[i];
+        if (sphere.locked) continue;
+
+        // 应用重力
+        const gravity = new THREE.Vector3(this.environmentParams.gravityX, this.environmentParams.gravityY, this.environmentParams.gravityZ);
+        const gravityForce = gravity.multiplyScalar(sphere.mass);
+        const acceleration = gravityForce.divideScalar(sphere.mass);
+        sphere.velocity.add(acceleration.multiplyScalar(dt));
+
+        // 应用流体阻力
+        const dragForce = sphere.velocity.clone().multiplyScalar(-0.5 * this.environmentParams.viscosity * Math.PI * sphere.radius * sphere.radius * sphere.velocity.length());
+        const dragAcceleration = dragForce.divideScalar(sphere.mass);
+        sphere.velocity.add(dragAcceleration.multiplyScalar(dt));
+
+        // 应用磁场力
+        const magneticField = new THREE.Vector3(this.environmentParams.magneticFieldX, this.environmentParams.magneticFieldY, this.environmentParams.magneticFieldZ);
+        const magneticForce = sphere.velocity.clone().cross(magneticField).multiplyScalar(sphere.charge);
+        const magneticAcceleration = magneticForce.divideScalar(sphere.mass);
+        sphere.velocity.add(magneticAcceleration.multiplyScalar(dt));
+
+        // 更新位置
+        sphere.mesh.position.add(sphere.velocity.clone().multiplyScalar(dt));
+
+        // 更新旋转
+        const angularAcceleration = new THREE.Vector3(0, 0, 0); // 简化处理，实际应考虑扭矩
+        sphere.angularVelocity.add(angularAcceleration.multiplyScalar(dt));
+        const rotationQuaternion = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+          sphere.angularVelocity.x * dt,
+          sphere.angularVelocity.y * dt,
+          sphere.angularVelocity.z * dt
+        ));
+        sphere.quaternion.multiplyQuaternions(rotationQuaternion, sphere.quaternion);
+        sphere.mesh.quaternion.copy(sphere.quaternion);
+
+        // 边界碰撞
+        this.handleBoundaryCollision(sphere);
+      }
+
+      // 球体碰撞检测与响应
+      this.checkSphereCollisions(dt);
+
+      // 更新统计数据
+      this.updateStats();
+    },
+    handleBoundaryCollision(sphere) {
+      const boundary = 15;
+      const restitution = this.environmentParams.boundaryRestitution;
+
+      // X 轴边界
+      if (sphere.mesh.position.x - sphere.radius < -boundary) {
+        sphere.mesh.position.x = -boundary + sphere.radius;
+        sphere.velocity.x *= -restitution;
+        sphere.angularVelocity.y += (Math.random() - 0.5) * 0.1;
+      } else if (sphere.mesh.position.x + sphere.radius > boundary) {
+        sphere.mesh.position.x = boundary - sphere.radius;
+        sphere.velocity.x *= -restitution;
+        sphere.angularVelocity.y += (Math.random() - 0.5) * 0.1;
+      }
+
+      // Y 轴边界
+      if (sphere.mesh.position.y - sphere.radius < 0) {
+        sphere.mesh.position.y = sphere.radius;
+        sphere.velocity.y *= -restitution;
+        sphere.angularVelocity.x += (Math.random() - 0.5) * 0.1;
+      } else if (sphere.mesh.position.y + sphere.radius > boundary) {
+        sphere.mesh.position.y = boundary - sphere.radius;
+        sphere.velocity.y *= -restitution;
+        sphere.angularVelocity.x += (Math.random() - 0.5) * 0.1;
+      }
+
+      // Z 轴边界
+      if (sphere.mesh.position.z - sphere.radius < -boundary) {
+        sphere.mesh.position.z = -boundary + sphere.radius;
+        sphere.velocity.z *= -restitution;
+        sphere.angularVelocity.x += (Math.random() - 0.5) * 0.1;
+      } else if (sphere.mesh.position.z + sphere.radius > boundary) {
+        sphere.mesh.position.z = boundary - sphere.radius;
+        sphere.velocity.z *= -restitution;
+        sphere.angularVelocity.x += (Math.random() - 0.5) * 0.1;
+      }
+    },
+    checkSphereCollisions(dt) {
+      for (let i = 0; i < this.spheres.length; i++) {
+        for (let j = i + 1; j < this.spheres.length; j++) {
+          const sphere1 = this.spheres[i];
+          const sphere2 = this.spheres[j];
+
+          const dx = sphere2.mesh.position.x - sphere1.mesh.position.x;
+          const dy = sphere2.mesh.position.y - sphere1.mesh.position.y;
+          const dz = sphere2.mesh.position.z - sphere1.mesh.position.z;
+          const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          const minDistance = sphere1.radius + sphere2.radius;
+
+          if (distance < minDistance) {
+            this.handleSphereCollision(sphere1, sphere2, dt);
           }
         }
-      });
+      }
     },
-    
-    drawParticlesLoop(e) {
-      // 创建连续粒子流
-      const rect = this.$refs.fluidCanvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-      
-      const particle = Matter.Bodies.circle(x, y, Math.random() * 5 + 3, {
-        mass: Math.random() * 0.5 + 0.3,
-        restitution: 0.1,
-        friction: 0.01,
-        frictionAir: this.particleViscosity,
-        density: this.particleDensity / 1000,
-        render: {
-          fillStyle: this.getParticleColor(0),
-          strokeStyle: '#ffffff',
-          lineWidth: 1
+    handleSphereCollision(sphere1, sphere2, dt) {
+      const collisionNormal = new THREE.Vector3(
+        sphere2.mesh.position.x - sphere1.mesh.position.x,
+        sphere2.mesh.position.y - sphere1.mesh.position.y,
+        sphere2.mesh.position.z - sphere1.mesh.position.z
+      ).normalize();
+
+      // 分离球体
+      const overlap = sphere1.radius + sphere2.radius - sphere1.mesh.position.distanceTo(sphere2.mesh.position);
+      const separation = collisionNormal.clone().multiplyScalar(overlap / 2);
+      sphere1.mesh.position.sub(separation);
+      sphere2.mesh.position.add(separation);
+
+      // 计算相对速度
+      const relativeVelocity = sphere2.velocity.clone().sub(sphere1.velocity);
+      const velocityAlongNormal = relativeVelocity.dot(collisionNormal);
+
+      // 如果球体正在分离，不处理
+      if (velocityAlongNormal > 0) return;
+
+      // 计算碰撞恢复系数
+      let restitution;
+      switch (this.environmentParams.collisionType) {
+        case 'elastic':
+          restitution = Math.min(sphere1.restitution, sphere2.restitution);
+          break;
+        case 'inelastic':
+          restitution = 0.5;
+          break;
+        case 'perfectlyInelastic':
+          restitution = 0;
+          break;
+        case 'plastic':
+          restitution = 0.1;
+          break;
+        default:
+          restitution = Math.min(sphere1.restitution, sphere2.restitution);
+      }
+
+      // 计算冲量
+      const inverseMass1 = sphere1.mass === 0 ? 0 : 1 / sphere1.mass;
+      const inverseMass2 = sphere2.mass === 0 ? 0 : 1 / sphere2.mass;
+      const impulseScalar = -(1 + restitution) * velocityAlongNormal / (inverseMass1 + inverseMass2);
+      const impulse = collisionNormal.clone().multiplyScalar(impulseScalar);
+
+      // 应用冲量
+      sphere1.velocity.sub(impulse.clone().multiplyScalar(inverseMass1));
+      sphere2.velocity.add(impulse.clone().multiplyScalar(inverseMass2));
+
+      // 计算切向速度（摩擦力）
+      const tangentVelocity = relativeVelocity.clone().sub(collisionNormal.clone().multiplyScalar(velocityAlongNormal));
+      if (tangentVelocity.length() > 0.001) {
+        tangentVelocity.normalize();
+        const friction = 0.1;
+        const tangentImpulseScalar = -friction * impulseScalar;
+        const tangentImpulse = tangentVelocity.clone().multiplyScalar(tangentImpulseScalar);
+
+        sphere1.velocity.sub(tangentImpulse.clone().multiplyScalar(inverseMass1));
+        sphere2.velocity.add(tangentImpulse.clone().multiplyScalar(inverseMass2));
+
+        // 应用扭矩（简化处理）
+        const torque1 = sphere1.radius * tangentImpulseScalar * inverseMass1;
+        const torque2 = sphere2.radius * tangentImpulseScalar * inverseMass2;
+        sphere1.angularVelocity.add(new THREE.Vector3(torque1, torque1, torque1).multiplyScalar(0.1));
+        sphere2.angularVelocity.add(new THREE.Vector3(torque2, torque2, torque2).multiplyScalar(0.1));
+      }
+    },
+    updateStats() {
+      let totalMomentum = 0;
+      let totalKineticEnergy = 0;
+
+      for (const sphere of this.spheres) {
+        const momentum = sphere.velocity.clone().multiplyScalar(sphere.mass).length();
+        const kineticEnergy = 0.5 * sphere.mass * sphere.velocity.lengthSq();
+        totalMomentum += momentum;
+        totalKineticEnergy += kineticEnergy;
+      }
+
+      this.stats.totalMomentum = totalMomentum;
+      this.stats.totalKineticEnergy = totalKineticEnergy;
+      this.stats.frameCount++;
+
+      // 更新图表
+      if (this.chart) {
+        this.chart.data.labels.push(this.stats.frameCount);
+        this.chart.data.datasets[0].data.push(totalMomentum);
+        this.chart.data.datasets[1].data.push(totalKineticEnergy);
+
+        // 保持图表数据在100个点以内
+        if (this.chart.data.labels.length > 100) {
+          this.chart.data.labels.shift();
+          this.chart.data.datasets[0].data.shift();
+          this.chart.data.datasets[1].data.shift();
         }
-      });
-      
-      this.particles.push(particle);
-      Matter.World.add(this.world, particle);
-      
-      // 限制粒子总数
-      if (this.particles.length > 200) {
-        const oldParticle = this.particles.shift();
-        Matter.World.remove(this.world, oldParticle);
+
+        this.chart.update('none');
       }
     },
-    
-    cleanupSimulation() {
-      // 清理所有资源
-      if (this.engine) {
-        Matter.Engine.clear(this.engine);
-      }
-      
-      if (this.render) {
-        Matter.Render.stop(this.render);
-      }
-      
-      if (this.world) {
-        Matter.World.clear(this.world);
-      }
-      
-      // 移除事件监听器
-      const canvas = this.$refs.fluidCanvas;
-      if (canvas) {
-        canvas.removeEventListener('mousedown');
-        canvas.removeEventListener('mouseup');
-        canvas.removeEventListener('mousemove');
-        canvas.removeEventListener('wheel');
-        canvas.removeEventListener('click');
-      }
-    }
-  },
-  watch: {
-    isGravityEnabled(newVal) {
-      this.world.gravity.y = newVal ? this.gravity.y : 0;
+    generateRandomSpheres() {
+      this.clearSpheres();
+      this.initSpheres();
     },
-    
-    gravity(newVal) {
-      if (this.isGravityEnabled) {
-        this.world.gravity.y = newVal.y;
+    clearSpheres() {
+      for (const sphere of this.spheres) {
+        this.scene.remove(sphere.mesh);
+        sphere.mesh.geometry.dispose();
+        sphere.mesh.material.dispose();
       }
+      this.spheres = [];
+    },
+    toggleSlowMotion() {
+      // 简化实现，实际可通过时间缩放实现
+      console.log('慢动作切换');
+    },
+    animate() {
+      requestAnimationFrame(this.animate);
+
+      const deltaTime = this.clock.getDelta();
+      this.updatePhysics(deltaTime);
+      this.renderer.render(this.scene, this.camera);
+    },
+    cleanup() {
+      this.clearSpheres();
+      if (this.gui) this.gui.destroy();
+      if (this.chart) this.chart.destroy();
+      window.removeEventListener('resize', this.onWindowResize);
+      this.renderer.domElement.removeEventListener('mousemove', this.onMouseMove);
+      this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);
+      this.renderer.domElement.removeEventListener('mouseup', this.onMouseUp);
+      this.renderer.domElement.removeEventListener('wheel', this.onWheel);
+      this.renderer.dispose();
     }
   }
-};
+}
 </script>
 
 <style scoped>
-.fluid-simulation-container {
-  width: 100%;
+.home-container {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  width: 100vw;
   height: 100vh;
-  background-color: #0f0f0f;
-  display: flex;
-  gap: 20px;
-  padding: 20px;
-  box-sizing: border-box;
-  overflow: hidden;
+  position: relative;
 }
 
-.canvas-wrapper {
-  flex: 1;
-  background-color: #1a1a2e;
-  border-radius: 8px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
-  overflow: hidden;
-}
-
-#fluidCanvas {
+#three-container {
   width: 100%;
   height: 100%;
-  display: block;
 }
 
-.control-panel {
-  width: 320px;
-  background-color: #16213e;
-  border-radius: 8px;
-  padding: 24px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
-  overflow-y: auto;
-  max-height: 100vh;
+#gui-container {
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  z-index: 100;
 }
 
-.control-panel h3 {
-  color: #ffffff;
-  margin: 0 0 20px 0;
-  font-size: 20px;
-  font-weight: 600;
+#chart-container {
+  position: absolute;
+  bottom: 20px;
+  right: 20px;
+  width: 300px;
+  height: 150px;
+  z-index: 100;
+  background-color: rgba(0, 0, 0, 0.5);
+  border-radius: 5px;
 }
 
-.control-group {
-  margin-bottom: 20px;
-}
-
-.control-group label {
-  display: block;
-  color: #e0e0e0;
-  margin-bottom: 8px;
+#tooltip {
+  position: absolute;
+  background-color: rgba(0, 0, 0, 0.8);
+  color: white;
+  padding: 10px;
+  border-radius: 5px;
   font-size: 14px;
-}
-
-.control-group input[type="range"] {
-  width: 100%;
-  height: 6px;
-  border-radius: 3px;
-  background: #0f3460;
-  outline: none;
-  -webkit-appearance: none;
-}
-
-.control-group input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #e94560;
-  cursor: pointer;
-}
-
-.control-group input[type="range"]::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #e94560;
-  cursor: pointer;
-  border: none;
-}
-
-.control-group input[type="checkbox"] {
-  margin-right: 8px;
-  cursor: pointer;
-}
-
-.control-group button {
-  padding: 8px 16px;
-  border: none;
-  border-radius: 4px;
-  background: #0f3460;
-  color: #ffffff;
-  cursor: pointer;
-  font-size: 14px;
-  margin-right: 8px;
-  margin-bottom: 8px;
-  transition: all 0.3s ease;
-}
-
-.control-group button:hover {
-  background: #1a53ff;
-}
-
-.control-group button.active {
-  background: #e94560;
-}
-
-.control-group button.btn-primary {
-  background: #e94560;
-}
-
-.control-group button.btn-primary:hover {
-  background: #ff6b81;
-}
-
-.control-group button.btn-secondary {
-  background: #0f3460;
-}
-
-.control-group button.btn-secondary:hover {
-  background: #1a53ff;
-}
-
-.control-group button.btn-danger {
-  background: #c70039;
-}
-
-.control-group button.btn-danger:hover {
-  background: #ff3366;
+  z-index: 200;
+  pointer-events: none;
+  white-space: nowrap;
 }
 </style>
