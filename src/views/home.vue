@@ -272,6 +272,15 @@ export default {
       controlsFolder.add(this, 'generateMembrane').name('生成柔性膜');
       controlsFolder.add(this, 'clearAll').name('清空所有');
       controlsFolder.open();
+
+      // 批量操作
+      const batchFolder = this.gui.addFolder('批量操作');
+      batchFolder.add(this, 'batchSetMass').name('设置所有质量');
+      batchFolder.add(this, 'batchSetRestitution').name('设置所有弹性');
+      batchFolder.add(this, 'batchSetFriction').name('设置所有摩擦');
+      batchFolder.add(this, 'batchLockObjects').name('锁定所有对象');
+      batchFolder.add(this, 'batchUnlockObjects').name('解锁所有对象');
+      batchFolder.open();
     },
     initChart() {
       const ctx = document.getElementById('chart-container').getContext('2d');
@@ -347,6 +356,12 @@ export default {
         if (polyhedron) {
           this.isDragging = true;
           this.draggedObject = polyhedron;
+        } else {
+          // 检查是否点击了柔性膜
+          const membrane = this.physicsWorld.membranes.find(m => m.mesh === clickedMesh);
+          if (membrane) {
+            this.applyPressureToMembrane(membrane, intersects[0]);
+          }
         }
       }
     },
@@ -359,6 +374,30 @@ export default {
       const direction = event.deltaY > 0 ? 1 : -1;
       this.camera.position.add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(direction * zoomSpeed));
       this.camera.lookAt(0, 0, 0);
+    },
+    applyPressureToMembrane(membrane, intersect) {
+      const geometry = membrane.mesh.geometry;
+      const face = intersect.face;
+      const pressureForce = new THREE.Vector3(0, -5, 0); // 向下的压力
+      const pressureRadius = 2; // 压力影响范围
+
+      // 对点击的面的三个顶点施加压力
+      const vertexIndices = [face.a, face.b, face.c];
+      for (const index of vertexIndices) {
+        membrane.velocities[index].add(pressureForce);
+      }
+
+      // 对附近的顶点施加较小的压力，创建更真实的凹陷效果
+      const clickedVertex = geometry.vertices[face.a].clone();
+      for (let i = 0; i < geometry.vertices.length; i++) {
+        if (!vertexIndices.includes(i)) {
+          const distance = geometry.vertices[i].distanceTo(clickedVertex);
+          if (distance < pressureRadius) {
+            const falloff = 1 - distance / pressureRadius;
+            membrane.velocities[i].add(pressureForce.clone().multiplyScalar(falloff));
+          }
+        }
+      }
     },
     updatePhysics(deltaTime) {
       deltaTime *= this.physicsWorld.timeScale;
