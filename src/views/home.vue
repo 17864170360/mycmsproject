@@ -2,6 +2,7 @@
   <div class="home-container">
     <div id="three-container"></div>
     <div id="gui-container"></div>
+    
     <canvas id="chart-container"></canvas>
   </div>
 </template>
